@@ -2,7 +2,7 @@
 import os, json, re, time, sqlite3, threading, urllib.parse, secrets, hashlib, logging, random
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 import requests
 from urllib3.exceptions import InsecureRequestWarning
 from flask import Flask, request, jsonify, send_from_directory
@@ -261,7 +261,6 @@ def fetch_account_info(netflix_id, token, proxy=None):
     params = dict(QUERY_PARAMS)
     params["path"] = '["account","membershipStatus","currentPlan","growthAccount","currentProfile"]'
 
-    # Try iOS account endpoint
     try:
         r = requests.get(API_URL, params=params, headers=headers, timeout=15, verify=False, proxies=p)
         if r.status_code == 200:
@@ -291,7 +290,6 @@ def fetch_account_info(netflix_id, token, proxy=None):
     except Exception:
         pass
 
-    # Fallback: HTML scrape /account/membership
     web_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -330,22 +328,12 @@ def fetch_account_info(netflix_id, token, proxy=None):
             m = re.search(r'"paymentMethodExists"\s*:\s*(true|false)', t)
             if m: pay_exists = m.group(1) == "true"
 
-            # Language-agnostic banner detector
-            update_banner = bool(re.search(
-                r"(update.{0,30}payment|payment.{0,30}(required|failed|declined|method)|"
-                r"billing.{0,30}(issue|problem)|past.?due|"
-                r"atualize.{0,30}pagamento|mettez.{0,30}jour.{0,30}paiement|"
-                r"zahlungsmethode.{0,30}aktualisieren|actualiza.{0,30}pago|"
-                r"aggiorna.{0,30}pagamento)",
-                t, re.IGNORECASE))
-
             return {
                 "plan": plan, "country": country, "email": _clean(email),
                 "next_billing": _clean(nb), "membership_status": status,
                 "hold_status": _bool_label(hold),
                 "payment_exists": _bool_label(pay_exists),
                 "payment_type": None,
-                "update_banner": update_banner,
             }
     except Exception:
         pass
@@ -353,7 +341,7 @@ def fetch_account_info(netflix_id, token, proxy=None):
     return {}
 
 def _is_bad_account(info):
-    """Returns (True, reason) if the cookie should be rejected/deleted."""
+    """Only reject on hard server signals — no regex, no date guessing."""
     status = (info.get("membership_status") or "").upper()
     if status in ("ON_HOLD", "PAST_DUE", "SUSPENDED"):
         return True, f"status={status}"
@@ -361,18 +349,6 @@ def _is_bad_account(info):
         return True, "hold_status=Yes"
     if info.get("payment_exists") == "No":
         return True, "no payment method on file"
-    if info.get("update_banner"):
-        return True, "payment update banner"
-
-    nb = info.get("next_billing")
-    if nb:
-        try:
-            parsed = datetime.strptime(nb.split("T")[0], "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            if parsed < (datetime.now(timezone.utc) - timedelta(days=1)):
-                return True, f"billing overdue ({nb})"
-        except Exception:
-            pass
-
     return False, None
 
 def add_cookie(raw_text, meta=None):
